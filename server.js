@@ -16,26 +16,29 @@ mongoose.connect(MONGO_URI)
   })
   .catch((err) => console.log("MongoDB कनेक्शन एरर:", err));
 
-// 1. यूज़र डेटा मॉडल (Admin, Staff, Member)
 const userSchema = new mongoose.Schema({
   userId: { type: String, required: true, unique: true },
   name: { type: String, default: '' },
+  fatherName: { type: String, default: '' },
   mobile: { type: String, default: '' },
+  email: { type: String, default: '' },
   role: { type: String, enum: ['Admin', 'Staff', 'Member'], required: true },
   password: { type: String, default: null },
+  plan: { type: String, default: '1 Month' },
   seatNo: { type: String, default: 'Not Assigned' },
-  shift: { type: String, default: 'Full Day' },
+  shift: { type: String, default: 'Half Day — Morning' },
   monthlyFee: { type: Number, default: 0 },
   pendingFee: { type: Number, default: 0 },
-  joinDate: { type: String, default: '' },
-  expiryDate: { type: String, default: '' },
+  joinDate: { type: String, default: '' },     // YYYY-MM-DD
+  dob: { type: String, default: '' },          // DD-MM-YYYY
+  expiryDate: { type: String, default: '' },   // YYYY-MM-DD (तुलना के लिए)
+  address: { type: String, default: '' },
   isDeleted: { type: Boolean, default: false },
   createdBy: { type: String, default: 'System' },
   createdAt: { type: Date, default: Date.now }
 });
 const User = mongoose.model('User', userSchema);
 
-// 2. फीस पेमेंट रिकॉर्ड
 const feeSchema = new mongoose.Schema({
   memberId: { type: String, required: true },
   memberName: { type: String, default: '' },
@@ -47,7 +50,6 @@ const feeSchema = new mongoose.Schema({
 });
 const FeePayment = mongoose.model('FeePayment', feeSchema);
 
-// 3. दैनिक हाज़िरी रिकॉर्ड
 const attendanceSchema = new mongoose.Schema({
   memberId: { type: String, required: true },
   memberName: { type: String, default: '' },
@@ -73,9 +75,19 @@ function getTodayIST() {
   const now = new Date();
   const istOffset = 5.5 * 60 * 60 * 1000;
   const istDate = new Date(now.getTime() + istOffset);
-  const dateStr = istDate.toISOString().split('T')[0];
+  const dateStr = istDate.toISOString().split('T')[0]; // YYYY-MM-DD
   const monthStr = dateStr.slice(0, 7);
   return { dateStr, monthStr };
+}
+
+// DD-MM-YYYY को YYYY-MM-DD में बदलने का फंक्शन
+function ddmmyyyyToISO(str) {
+  if (!str) return '';
+  const parts = str.trim().split('-');
+  if (parts.length === 3 && parts[0].length === 2 && parts[2].length === 4) {
+    return `${parts[2]}-${parts[1]}-${parts[0]}`;
+  }
+  return str;
 }
 
 function addDaysToDate(baseDateStr, days) {
@@ -88,7 +100,6 @@ function addDaysToDate(baseDateStr, days) {
   return date.toISOString().split('T')[0];
 }
 
-// Login API
 app.post('/api/login', async (req, res) => {
   const { userId, password, role } = req.body;
   try {
@@ -108,7 +119,6 @@ app.post('/api/login', async (req, res) => {
   }
 });
 
-// पहली बार पासवर्ड बनाने की API
 app.post('/api/set-password', async (req, res) => {
   const { userId, newPassword, role } = req.body;
   try {
@@ -123,10 +133,11 @@ app.post('/api/set-password', async (req, res) => {
   }
 });
 
-// नई Staff या Member ID बनाने की API
 app.post('/api/create-user', async (req, res) => {
   const { 
-    newUserId, name, mobile, seatNo, shift, monthlyFee, expiryDate, targetRole, createdByRole, createdById 
+    newUserId, name, fatherName, mobile, email, plan, seatNo, shift, 
+    monthlyFee, joinDate, dob, expiryDate, address,
+    targetRole, createdByRole, createdById 
   } = req.body;
 
   try {
@@ -141,29 +152,35 @@ app.post('/api/create-user', async (req, res) => {
 
     const { dateStr } = getTodayIST();
     const feeVal = Number(monthlyFee) || 0;
+    const isoJoin = ddmmyyyyToISO(joinDate) || dateStr;
+    const isoExpiry = ddmmyyyyToISO(expiryDate) || addDaysToDate(isoJoin, 30);
 
     await User.create({
       userId: newUserId,
       name: name || newUserId,
+      fatherName: fatherName || '',
       mobile: mobile || '',
+      email: email || '',
       role: targetRole,
       password: null,
+      plan: plan || '1 Month',
       seatNo: seatNo || 'Not Assigned',
-      shift: shift || 'Full Day',
+      shift: shift || 'Half Day — Morning',
       monthlyFee: feeVal,
       pendingFee: feeVal,
-      joinDate: dateStr,
-      expiryDate: expiryDate || addDaysToDate(dateStr, 30),
+      joinDate: isoJoin,
+      dob: dob || '',
+      expiryDate: isoExpiry,
+      address: address || '',
       createdBy: `${createdByRole} (${createdById})`
     });
 
-    res.json({ success: true, message: `${targetRole} ID (${newUserId}) सफलतापूर्वक बन गई है!` });
+    res.json({ success: true, message: `${targetRole} (${name || newUserId}) सफलतापूर्वक सेव हो गया है!` });
   } catch (err) {
     res.status(500).json({ success: false, message: 'सर्वर एरर' });
   }
 });
 
-// सभी Members की लिस्ट और Active/Expired स्टेटस
 app.get('/api/members', async (req, res) => {
   try {
     const { dateStr } = getTodayIST();
@@ -181,13 +198,18 @@ app.get('/api/members', async (req, res) => {
       return {
         userId: m.userId,
         name: m.name,
+        fatherName: m.fatherName,
         mobile: m.mobile,
+        email: m.email,
+        plan: m.plan,
         seatNo: m.seatNo,
         shift: m.shift,
         monthlyFee: m.monthlyFee,
         pendingFee: m.pendingFee,
         joinDate: m.joinDate,
+        dob: m.dob,
         expiryDate: m.expiryDate,
+        address: m.address,
         status,
         passwordSet: !!m.password,
         createdBy: m.createdBy
@@ -204,20 +226,23 @@ app.get('/api/members', async (req, res) => {
   }
 });
 
-// Member की जानकारी अपडेट (Edit) करने की API
 app.post('/api/members/edit', async (req, res) => {
-  const { userId, name, mobile, seatNo, shift, monthlyFee, pendingFee, expiryDate } = req.body;
+  const { userId, name, fatherName, mobile, email, plan, seatNo, shift, monthlyFee, pendingFee, expiryDate, address } = req.body;
   try {
     const member = await User.findOne({ userId, role: 'Member' });
     if (!member) return res.status(404).json({ success: false, message: 'मेंबर नहीं मिला!' });
 
     member.name = name || member.name;
-    member.mobile = mobile !== undefined ? mobile : member.mobile;
+    if (fatherName !== undefined) member.fatherName = fatherName;
+    if (mobile !== undefined) member.mobile = mobile;
+    if (email !== undefined) member.email = email;
+    if (plan) member.plan = plan;
     member.seatNo = seatNo || member.seatNo;
     member.shift = shift || member.shift;
     member.monthlyFee = Number(monthlyFee) || 0;
-    member.pendingFee = Number(pendingFee) || 0;
-    if (expiryDate) member.expiryDate = expiryDate;
+    if (pendingFee !== undefined) member.pendingFee = Number(pendingFee) || 0;
+    if (expiryDate) member.expiryDate = ddmmyyyyToISO(expiryDate);
+    if (address !== undefined) member.address = address;
 
     await member.save();
     res.json({ success: true, message: `${member.name} की जानकारी अपडेट हो गई है!` });
@@ -226,7 +251,6 @@ app.post('/api/members/edit', async (req, res) => {
   }
 });
 
-// Member की मेंबरशिप Renew करने की API (और फीस रिकॉर्ड में जोड़ना)
 app.post('/api/members/renew', async (req, res) => {
   const { userId, days, amountPaid, collectedBy } = req.body;
   try {
@@ -234,7 +258,6 @@ app.post('/api/members/renew', async (req, res) => {
     if (!member) return res.status(404).json({ success: false, message: 'मेंबर नहीं मिला!' });
 
     const { dateStr, monthStr } = getTodayIST();
-    // अगर मेंबर पहले से Active है तो उसकी पुरानी Expiry में दिन जोड़ें, वरना आज की तारीख से जोड़ें
     const baseDate = (member.expiryDate && member.expiryDate >= dateStr) ? member.expiryDate : dateStr;
     const newExpiry = addDaysToDate(baseDate, Number(days) || 30);
 
@@ -259,7 +282,6 @@ app.post('/api/members/renew', async (req, res) => {
   }
 });
 
-// Member को Recycle Bin में भेजने (Soft Delete - सिर्फ़ Admin के लिए)
 app.post('/api/members/delete', async (req, res) => {
   const { userId, role } = req.body;
   try {
@@ -273,7 +295,6 @@ app.post('/api/members/delete', async (req, res) => {
   }
 });
 
-// Dashboard के सभी 6 सटीक आंकड़ों की API
 app.get('/api/dashboard-stats', async (req, res) => {
   try {
     const { dateStr, monthStr } = getTodayIST();
@@ -308,14 +329,7 @@ app.get('/api/dashboard-stats', async (req, res) => {
 
     res.json({
       success: true,
-      stats: {
-        totalMembers,
-        presentToday,
-        todayCollection,
-        pendingFees,
-        thisMonthCollection,
-        totalRevenue
-      },
+      stats: { totalMembers, presentToday, todayCollection, pendingFees, thisMonthCollection, totalRevenue },
       recentUsers: formattedRecent
     });
   } catch (err) {
